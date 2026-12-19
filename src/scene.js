@@ -1,0 +1,153 @@
+import * as THREE from 'three';
+
+// «Класс как связанная группа»: рой узлов, соединённых дугами.
+// Один узел — тревожный (тёплый янтарь). Когда api.state.calm → 1, «Маяк» его гасит.
+// Шейдер свечения (френель + аддитивный ореол) перенесён из сцены «Орбиты».
+
+const N = 140;             // узлы роя
+const ALERT = 23;          // индекс тревожного узла
+const C_CALM = new THREE.Color('#8fd3ff');
+const C_ALERT = new THREE.Color('#ff8a4c');
+
+function glowTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.25, 'rgba(255,255,255,.5)');
+  gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+
+// Детерминированный псевдослучай — сцена одинаковая на каждом показе
+// Ключевые кадры по прогрессу прокрутки (6 экранов → p = 0, .2, .4, .6, .8, 1), как в «Орбите»
+const KF = [
+  { p: 0.0, x: 0.0, y: 0.0, s: 1.0 },
+  { p: 0.2, x: 1.45, y: 0.0, s: 0.85 },
+  { p: 0.4, x: 0.0, y: 0.0, s: 1.3 },
+  { p: 0.6, x: 0.0, y: 0.1, s: 1.15 },
+  { p: 0.8, x: 0.0, y: 0.0, s: 1.35 },
+  { p: 1.0, x: 0.0, y: 0.25, s: 0.9 },
+];
+const sstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const lerp = (a, b, t) => a + (b - a) * t;
+function sample(p) {
+  let i = 0; while (i < KF.length - 2 && p > KF[i + 1].p) i++;
+  const a = KF[i], b = KF[i + 1], t = sstep(a.p, b.p, p);
+  return { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), s: lerp(a.s, b.s, t) };
+}
+
+function rng(seed) { return () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646; }
+
+export function mountScene(canvas, { animate = true } = {}) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+  camera.position.set(0, 0, 6.2);
+
+  const holder = new THREE.Group(); scene.add(holder);            // позиция/масштаб от скролла
+  const group = new THREE.Group(); group.rotation.set(0.35, 0, 0.12); holder.add(group);
+  const rand = rng(7);
+
+  // Узлы: оболочка «облака», а не планета — радиус с разбросом
+  const pos = [];
+  for (let i = 0; i < N; i++) {
+    const v = new THREE.Vector3(rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1).normalize();
+    v.multiplyScalar(1.15 + rand() * 0.75);
+    v.y *= 0.8;
+    pos.push(v);
+  }
+  pos[ALERT].set(0.95, 0.35, 1.25); // тревожный узел ближе к камере
+
+  // Точки — мягкое свечение через тот же additive-шейдер
+  const pGeo = new THREE.BufferGeometry().setFromPoints(pos);
+  const sizes = new Float32Array(N).map(() => 0.6 + rand() * 0.8);
+  pGeo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+  const pMat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { uColor: { value: C_CALM }, uPx: { value: renderer.getPixelRatio() } },
+    vertexShader: `attribute float aSize; uniform float uPx; varying float vFade;
+      void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0);
+        vFade = smoothstep(9.0, 4.0, -mv.z);
+        gl_PointSize = aSize * 34.0 * uPx / -mv.z; gl_Position = projectionMatrix * mv; }`,
+    fragmentShader: `uniform vec3 uColor; varying float vFade;
+      void main(){ float d = length(gl_PointCoord - 0.5);
+        float a = smoothstep(0.5, 0.0, d); a = a * a;
+        gl_FragColor = vec4(uColor * (0.6 + a), a * (0.35 + 0.65 * vFade)); }`,
+  });
+  group.add(new THREE.Points(pGeo, pMat));
+
+  // Дуги: каждый узел связан с 2 ближайшими
+  const seg = [];
+  const linked = new Set();
+  for (let i = 0; i < N; i++) {
+    const near = pos.map((p, j) => [j, p.distanceToSquared(pos[i])]).filter(([j]) => j !== i)
+      .sort((a, b) => a[1] - b[1]).slice(0, i === ALERT ? 5 : 2);
+    near.forEach(([j]) => {
+      const key = i < j ? `${i}-${j}` : `${j}-${i}`;
+      if (linked.has(key)) return; linked.add(key);
+      const a = pos[i], b = pos[j];
+      const mid = a.clone().add(b).multiplyScalar(0.5);
+      mid.multiplyScalar(1 + a.distanceTo(b) * 0.25); // выгибаем наружу — дуга
+      const pts = new THREE.QuadraticBezierCurve3(a, mid, b).getPoints(14);
+      for (let k = 0; k < pts.length - 1; k++) seg.push(pts[k], pts[k + 1]);
+    });
+  }
+  const lineMat = new THREE.LineBasicMaterial({ color: C_CALM, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false });
+  group.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(seg), lineMat));
+
+  // Тревожный узел: ядро + ореол + «волна», которой Маяк его гасит
+  const glowMap = glowTexture();
+  const mk = (scale, opacity) => {
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowMap, color: C_ALERT.clone(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity }));
+    s.position.copy(pos[ALERT]); s.scale.setScalar(scale); group.add(s); return s;
+  };
+  const halo = mk(0.9, 0.8), core = mk(0.28, 1), wave = mk(0.3, 0);
+
+  const state = { calm: 0, progress: 0 };
+  let raf = 0, last = performance.now(), t = 0, prog = 0, idle = 0, mobile = false;
+
+  function resize() {
+    const w = canvas.clientWidth || window.innerWidth, h = canvas.clientHeight || window.innerHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    mobile = w < 820;
+    camera.position.z = mobile ? 8 : 6.2;
+    camera.updateProjectionMatrix();
+  }
+
+  function draw(now = performance.now()) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now; t += dt;
+    if (animate) { idle += dt * 0.07; prog += (state.progress - prog) * Math.min(1, dt * 5); } else prog = state.progress;
+    const k = sample(prog);
+    const halfW = Math.tan(camera.fov * Math.PI / 360) * camera.position.z * camera.aspect;
+    holder.position.set(mobile ? 0 : k.x / 1.45 * halfW * 0.45, k.y, 0);
+    holder.scale.setScalar(k.s);
+    group.rotation.y = idle + prog * Math.PI * 1.6;
+    group.rotation.x = 0.35 + prog * 0.4;
+    // «Маяк» гасит тревожный узел между 2-м и 3-м экраном
+    const c = Math.max(state.calm, sstep(0.27, 0.38, prog));
+    const col = C_ALERT.clone().lerp(C_CALM, c);
+    const pulse = animate ? 0.5 + 0.5 * Math.sin(t * 3.2) : 0.6;
+    core.material.color.copy(col); halo.material.color.copy(col);
+    core.scale.setScalar(0.22 + 0.06 * (1 - c));
+    halo.scale.setScalar((0.7 + 0.5 * pulse) * (1 - 0.65 * c));
+    halo.material.opacity = 0.85 * (1 - 0.8 * c);
+    // волна «гашения»: расходится, пока calm идёт от 0 к 1
+    const w = Math.sin(Math.PI * c);
+    wave.material.color.copy(C_CALM); wave.material.opacity = 0.7 * w;
+    wave.scale.setScalar(0.3 + 2.2 * c);
+    renderer.render(scene, camera);
+  }
+
+  function loop(now) { draw(now); raf = requestAnimationFrame(loop); }
+
+  resize(); window.addEventListener('resize', resize);
+  if (animate) raf = requestAnimationFrame(loop); else draw();
+
+  return {
+    state,
+    setProgress(v) { state.progress = v; if (!animate) draw(); },  // 0..1 — прогресс прокрутки страницы
+    dispose() { cancelAnimationFrame(raf); window.removeEventListener('resize', resize); renderer.dispose(); },
+  };
+}
