@@ -20,13 +20,13 @@ function glowTexture() {
 
 // Детерминированный псевдослучай — сцена одинаковая на каждом показе
 // Ключевые кадры по прогрессу прокрутки (6 экранов → p = 0, .2, .4, .6, .8, 1), как в «Орбите»
-const KF = [
-  { p: 0.0, x: 0.0, y: 0.0, s: 1.0 },
-  { p: 0.2, x: 1.45, y: 0.0, s: 0.85 },
-  { p: 0.4, x: 0.0, y: 0.0, s: 1.3 },
-  { p: 0.6, x: 0.0, y: 0.1, s: 1.15 },
-  { p: 0.8, x: 0.0, y: 0.0, s: 1.35 },
-  { p: 1.0, x: 0.0, y: 0.25, s: 0.9 },
+const KF = [ // те же ключевые кадры, что у глобуса «Орбиты»
+  { p: 0.0, x: 0.0, y: -1.72, s: 1.75 },
+  { p: 0.2, x: 1.15, y: 0.0, s: 1.0 },
+  { p: 0.4, x: -1.15, y: 0.0, s: 1.05 },
+  { p: 0.6, x: 0.0, y: 0.38, s: 1.12 },
+  { p: 0.8, x: 1.1, y: 0.0, s: 1.0 },
+  { p: 1.0, x: 0.0, y: 0.72, s: 0.6 },
 ];
 const sstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -42,8 +42,8 @@ export function mountScene(canvas, { animate = true } = {}) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
-  camera.position.set(0, 0, 6.2);
+  const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
+  camera.position.set(0, 0, 6);
 
   const holder = new THREE.Group(); scene.add(holder);            // позиция/масштаб от скролла
   const group = new THREE.Group(); group.rotation.set(0.35, 0, 0.12); holder.add(group);
@@ -53,11 +53,10 @@ export function mountScene(canvas, { animate = true } = {}) {
   const pos = [];
   for (let i = 0; i < N; i++) {
     const v = new THREE.Vector3(rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1).normalize();
-    v.multiplyScalar(1.15 + rand() * 0.75);
-    v.y *= 0.8;
+    v.multiplyScalar(0.5 + rand() * 0.6); // рой размером с глобус «Орбиты»
     pos.push(v);
   }
-  pos[ALERT].set(0.95, 0.35, 1.25); // тревожный узел ближе к камере
+  pos[ALERT].set(0.45, 0.25, 0.85); // тревожный узел ближе к камере
 
   // Точки — мягкое свечение через тот же additive-шейдер
   const pGeo = new THREE.BufferGeometry().setFromPoints(pos);
@@ -69,7 +68,7 @@ export function mountScene(canvas, { animate = true } = {}) {
     vertexShader: `attribute float aSize; uniform float uPx; varying float vFade;
       void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0);
         vFade = smoothstep(9.0, 4.0, -mv.z);
-        gl_PointSize = aSize * 34.0 * uPx / -mv.z; gl_Position = projectionMatrix * mv; }`,
+        gl_PointSize = aSize * 26.0 * uPx / -mv.z; gl_Position = projectionMatrix * mv; }`,
     fragmentShader: `uniform vec3 uColor; varying float vFade;
       void main(){ float d = length(gl_PointCoord - 0.5);
         float a = smoothstep(0.5, 0.0, d); a = a * a;
@@ -102,7 +101,7 @@ export function mountScene(canvas, { animate = true } = {}) {
     const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowMap, color: C_ALERT.clone(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity }));
     s.position.copy(pos[ALERT]); s.scale.setScalar(scale); group.add(s); return s;
   };
-  const halo = mk(0.9, 0.8), core = mk(0.28, 1), wave = mk(0.3, 0);
+  const halo = mk(0.6, 0.8), core = mk(0.18, 1), wave = mk(0.2, 0);
 
   const state = { calm: 0, progress: 0 };
   let raf = 0, last = performance.now(), t = 0, prog = 0, idle = 0, mobile = false;
@@ -112,7 +111,7 @@ export function mountScene(canvas, { animate = true } = {}) {
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     mobile = w < 820;
-    camera.position.z = mobile ? 8 : 6.2;
+    camera.position.z = mobile ? 7.6 : 6;
     camera.updateProjectionMatrix();
   }
 
@@ -121,22 +120,23 @@ export function mountScene(canvas, { animate = true } = {}) {
     if (animate) { idle += dt * 0.07; prog += (state.progress - prog) * Math.min(1, dt * 5); } else prog = state.progress;
     const k = sample(prog);
     const halfW = Math.tan(camera.fov * Math.PI / 360) * camera.position.z * camera.aspect;
-    holder.position.set(mobile ? 0 : k.x / 1.45 * halfW * 0.45, k.y, 0);
-    holder.scale.setScalar(k.s);
+    const fit = Math.min(1, halfW / 3.1);
+    holder.position.set(mobile ? 0 : k.x / 1.15 * halfW * 0.5, mobile ? lerp(k.y * 0.9, 1.15, sstep(0.04, 0.18, prog)) : k.y, 0);
+    holder.scale.setScalar(k.s * (mobile ? lerp(0.95, 0.72, sstep(0.04, 0.18, prog)) : Math.abs(k.x) > 0.3 ? fit : 1));
     group.rotation.y = idle + prog * Math.PI * 1.6;
     group.rotation.x = 0.35 + prog * 0.4;
     // «Маяк» гасит тревожный узел между 2-м и 3-м экраном
-    const c = Math.max(state.calm, sstep(0.27, 0.38, prog));
+    const c = Math.max(state.calm, sstep(0.3, 0.4, prog));
     const col = C_ALERT.clone().lerp(C_CALM, c);
     const pulse = animate ? 0.5 + 0.5 * Math.sin(t * 3.2) : 0.6;
     core.material.color.copy(col); halo.material.color.copy(col);
-    core.scale.setScalar(0.22 + 0.06 * (1 - c));
-    halo.scale.setScalar((0.7 + 0.5 * pulse) * (1 - 0.65 * c));
+    core.scale.setScalar(0.14 + 0.04 * (1 - c));
+    halo.scale.setScalar((0.45 + 0.35 * pulse) * (1 - 0.65 * c));
     halo.material.opacity = 0.85 * (1 - 0.8 * c);
     // волна «гашения»: расходится, пока calm идёт от 0 к 1
     const w = Math.sin(Math.PI * c);
     wave.material.color.copy(C_CALM); wave.material.opacity = 0.7 * w;
-    wave.scale.setScalar(0.3 + 2.2 * c);
+    wave.scale.setScalar(0.2 + 1.4 * c);
     renderer.render(scene, camera);
   }
 
